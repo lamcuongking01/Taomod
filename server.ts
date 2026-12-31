@@ -470,6 +470,12 @@ async function startServer() {
   });
 
   if (!IS_PROD) {
+    app.get('/style.css', (_req, res) => {
+      res.type('text/css').sendFile(path.resolve(__dirname, 'style.css'));
+    });
+    app.get('/script.js', (_req, res) => {
+      res.type('application/javascript').sendFile(path.resolve(__dirname, 'script.js'));
+    });
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {middlewareMode: true},
