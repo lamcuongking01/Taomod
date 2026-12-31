@@ -19,9 +19,9 @@ export function GuideModal({open, onClose}: GuideModalProps) {
     setDownloadError(null);
     try {
       const [htmlRes, cssRes, jsRes] = await Promise.all([
-        fetch('/web/index.html'),
-        fetch('/web/style.css'),
-        fetch('/web/script.js'),
+        fetch('./web/index.html'),
+        fetch('./web/style.css'),
+        fetch('./web/script.js'),
       ]);
       if (!htmlRes.ok || !cssRes.ok || !jsRes.ok) {
         throw new Error('fetch failed');
@@ -47,7 +47,7 @@ export function GuideModal({open, onClose}: GuideModalProps) {
   const handleDownloadSingleFile = async (fileName: 'index.html' | 'style.css' | 'script.js') => {
     setDownloadError(null);
     try {
-      const res = await fetch(`/web/${fileName}`);
+      const res = await fetch(`./web/${fileName}`);
       if (!res.ok) throw new Error('fetch failed');
       const blob = await res.blob();
       triggerDownload(blob, fileName);
@@ -167,10 +167,10 @@ import { world } from "@minecraft/server";`}
                 </button>
               ))}
               <a
-                href="/web/index.html"
+                href="./web/index.html"
                 className="px-2 py-1.5 text-[12.5px] font-medium text-blue-700 hover:underline whitespace-nowrap"
               >
-                Mở /web/index.html
+                Mở bản 3 file
               </a>
             </div>
             {downloadError && (
