@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BlockForge — Build Mod Minecraft Java &amp; PE</title>
+    <meta
+      name="description"
+      content="Dán code hoặc nhờ Gemini viết mod Minecraft Java (.jar) và Bedrock/PE (.mcpack, .mcaddon) rồi tự động đóng gói."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./style.css" />
+    <script>
+      try {
+        if (localStorage.getItem('blockforge_theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">BlockForge</div>
+      <nav class="nav-links">
+        <button type="button" id="btnTemplates">Mẫu code</button>
+        <button type="button" id="btnSettings">Cấu hình</button>
+        <button type="button" id="btnClear">Xóa code</button>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" id="btnTheme" class="btn-secondary theme-btn" aria-label="Đổi giao diện sáng tối">
+          Tối
+        </button>
+        <button type="button" id="btnDownload" class="btn-primary" disabled>
+          Tải mod
+        </button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="segmented" role="group" aria-label="Chọn định dạng xuất">
+        <button type="button" data-format="auto" class="active">Tự động</button>
+        <button type="button" data-format="mcaddon">.mcaddon</button>
+        <button type="button" data-format="mcpack">.mcpack</button>
+        <button type="button" data-format="jar">.jar</button>
+      </div>
+      <div class="meta-line" id="metaLine">
+        <span id="metaName">Mod Của Tôi</span>
+        <span>·</span>
+        <span id="metaTarget" class="mono">Chưa có code</span>
+      </div>
+      <div class="toolbar-actions">
+        <label class="btn-secondary file-label">
+          Nạp tệp
+          <input
+            type="file"
+            id="fileInput"
+            multiple
+            accept=".java,.js,.ts,.mjs,.json,.mcfunction,.lang,.toml,.mcmeta,.txt"
+            hidden
+          />
+        </label>
+        <button type="button" id="btnRebuild" class="btn-secondary" disabled>
+          Build lại
+        </button>
+      </div>
+    </div>
+
+    <main class="workbench">
+      <section class="pane pane-left">
+        <div class="pane-header">
+          <span>Dán code Java, JSON, Script API hoặc lệnh .mcfunction</span>
+          <span class="mono muted" id="lineCount">0 dòng</span>
+        </div>
+
+        <textarea
+          id="codeEditor"
+          spellcheck="false"
+          placeholder="Dán code mod vào đây — hệ thống tự nhận diện và đóng gói ngay:&#10;&#10;• Minecraft Java (.jar): dán class Java Fabric / Forge / NeoForge&#10;• Minecraft PE Addon (.mcaddon): dán JSON item / block / recipe / entity&#10;• Minecraft PE Pack (.mcpack): dán Script API (@minecraft/server) hoặc lệnh .mcfunction&#10;&#10;Mẹo gộp nhiều tệp:&#10;// file: BP/items/kiem_lua.json&#10;{ ... }&#10;// file: BP/scripts/main.js&#10;import { world } from &quot;@minecraft/server&quot;;"
+        ></textarea>
+
+        <div class="ai-bar">
+          <div class="ai-header">
+            <strong>Yêu cầu Gemini chỉnh sửa</strong>
+            <span id="aiStatus" class="muted">Tự viết, sửa lỗi và build lại gói mod</span>
+          </div>
+          <div id="aiNotice" class="ai-notice hidden"></div>
+          <form id="aiForm" class="ai-form">
+            <textarea
+              id="aiPrompt"
+              rows="2"
+              placeholder="Mô tả mod muốn tạo mới hoặc yêu cầu chỉnh sửa code hiện tại..."
+            ></textarea>
+            <button type="submit" id="btnAiSend" class="btn-primary ai-btn">
+              Sửa &amp; Build
+            </button>
+          </form>
+        </div>
+
+        <div class="diagnostics" id="diagnosticsBox">
+          <span class="muted">Sẵn sàng nhận code hoặc yêu cầu tạo mod từ Gemini.</span>
+        </div>
+      </section>
+
+      <section class="pane pane-right">
+        <div class="pane-header">
+          <div class="tab-group">
+            <button type="button" id="tabFiles" class="tab-btn active">
+              Tệp trong gói (<span id="fileCount">0</span>)
+            </button>
+            <button type="button" id="tabNotes" class="tab-btn">
+              Lưu ý cần có (<span id="reqCount">0</span>)
+            </button>
+          </div>
+          <span class="mono muted" id="archiveName">Chưa có gói mod</span>
+        </div>
+
+        <div id="filesView" class="output-split">
+          <div id="fileTree" class="file-tree">
+            <div class="empty-msg">Dán code để xem cấu trúc tệp trong gói mod.</div>
+          </div>
+          <div class="preview-pane">
+            <div class="preview-header">
+              <span id="previewPath" class="mono muted">Chọn một tệp để xem</span>
+              <button type="button" id="btnCopyPreview" class="btn-ghost" hidden>
+                Sao chép
+              </button>
+            </div>
+            <pre id="previewContent" class="preview-code"></pre>
+          </div>
+        </div>
+
+        <div id="notesView" class="notes-view hidden">
+          <div class="empty-msg">Dán code hoặc nhờ Gemini tạo mod để xem các mod/API cần có.</div>
+        </div>
+
+        <div class="footer-note" id="footerNote">
+          <span><strong>Cần có:</strong> <span id="footerReqSummary">Chưa có code</span></span>
+          <button type="button" id="btnToggleNotes" class="link-btn">Xem lưu ý</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Settings Modal -->
+    <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" data-close="settingsModal"></div>
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>Cấu hình gói mod</h2>
+          <button type="button" class="btn-ghost" data-close="settingsModal">Đóng</button>
+        </div>
+        <div class="modal-body form-grid">
+          <label>
+            Tên mod / addon
+            <input type="text" id="cfgName" value="Mod Của Tôi" />
+          </label>
+          <label>
+            Mod ID
+            <input type="text" id="cfgModId" value="my_custom_mod" class="mono" />
+          </label>
+          <label>
+            Phiên bản mod
+            <input type="text" id="cfgVersion" value="1.0.0" class="mono" />
+          </label>
+          <label>
+            Tác giả
+            <input type="text" id="cfgAuthor" value="BlockForge Creator" />
+          </label>
+          <label>
+            Loader Java
+            <select id="cfgLoader">
+              <option value="fabric">Fabric</option>
+              <option value="forge">Forge</option>
+              <option value="neoforge">NeoForge</option>
+            </select>
+          </label>
+          <label>
+            Phiên bản MC Java
+            <input type="text" id="cfgMcJava" value="1.21.1" class="mono" />
+          </label>
+          <label>
+            Phiên bản MC Bedrock / PE
+            <input type="text" id="cfgMcBedrock" value="1.21.0" class="mono" />
+          </label>
+          <label>
+            @minecraft/server
+            <input type="text" id="cfgScriptVer" value="1.13.0" class="mono" />
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-primary" data-close="settingsModal">Xong</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Templates Modal -->
+    <div id="templatesModal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" data-close="templatesModal"></div>
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <h2>Mẫu code có sẵn</h2>
+          <button type="button" class="btn-ghost" data-close="templatesModal">Đóng</button>
+        </div>
+        <div class="modal-body template-grid" id="templateGrid"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="./script.js"></script>
+  </body>
+</html>

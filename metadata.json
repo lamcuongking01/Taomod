@@ -1,0 +1,6 @@
+{
+  "name": "BlockForge — Build Mod Minecraft Java & PE",
+  "description": "Công cụ dán code tự động đóng gói mod Minecraft Java (.jar) và Bedrock/PE (.mcpack, .mcaddon) ngay trên trình duyệt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
