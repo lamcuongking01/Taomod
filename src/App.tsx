@@ -464,6 +464,12 @@ export default function App() {
 
       const contentType = response.headers.get('content-type') || '';
       if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        if (response.status === 404 || response.status === 405 || contentType.includes('text/html')) {
+          setGeminiError(
+            'AI Gemini cần chạy kèm máy chủ BlockForge (server.ts). Trên GitHub Pages tĩnh, bạn vẫn dán code, chọn mẫu và tự build mod offline bình thường.',
+          );
+          return false;
+        }
         const errPayload = (await response.json().catch(() => ({}))) as {error?: string};
         setGeminiError(errPayload.error || 'Gemini chưa thể xử lý yêu cầu lúc này.');
         return false;
