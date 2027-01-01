@@ -301,7 +301,12 @@ public class CrystalCoreMod {
     lastDiagnostics: [],
     history: [],
     buildTimer: null,
+    buildSeq: 0,
+    iconCacheKey: '',
+    iconCacheBytes: null,
     lastFormat: 'mcpack',
+    lastGradleMeta: null,
+    previewShowFull: false,
   };
 
   const el = {
@@ -511,21 +516,44 @@ public class CrystalCoreMod {
   }
 
   async function getIconBytes() {
+    const key = `${state.iconMotif}|${state.iconColor}|${state.customIconDataUrl || ''}`;
+    if (state.iconCacheKey === key && state.iconCacheBytes) {
+      return state.iconCacheBytes;
+    }
+    let bytes = null;
     if (state.customIconDataUrl) {
       try {
         const res = await fetch(state.customIconDataUrl);
-        return new Uint8Array(await res.arrayBuffer());
+        bytes = new Uint8Array(await res.arrayBuffer());
       } catch {
         // fallback to generated icon
       }
     }
-    const canvas = drawIconCanvas(state.iconMotif, state.iconColor, 128);
-    return new Promise((resolve) => {
-      canvas.toBlob((blob) => {
-        if (!blob) return resolve(null);
-        blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)));
-      }, 'image/png');
-    });
+    if (!bytes) {
+      const canvas = drawIconCanvas(state.iconMotif, state.iconColor, 128);
+      bytes = await new Promise((resolve) => {
+        canvas.toBlob((blob) => {
+          if (!blob) return resolve(null);
+          blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)));
+        }, 'image/png');
+      });
+    }
+    state.iconCacheKey = key;
+    state.iconCacheBytes = bytes;
+    return bytes;
+  }
+
+  function fastLineCount(text) {
+    if (!text) return 0;
+    let count = 1;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) count += 1;
+    }
+    return count;
+  }
+
+  function nextTick() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   function splitChunks(raw) {
@@ -682,12 +710,13 @@ public class CrystalCoreMod {
         zip.file(`src/main/resources/${f.path}`, f.content);
       }
     }
-    return zip.generateAsync({type: 'blob', compression: 'DEFLATE'});
+    return zip.generateAsync({type: 'blob', compression: 'DEFLATE', compressionOptions: {level: 1}});
   }
 
   async function rebuild() {
+    const seq = ++state.buildSeq;
     const raw = el.editor.value;
-    const lines = raw ? raw.split('\n').length : 0;
+    const lines = fastLineCount(raw);
     el.lineCount.textContent = `${lines} dòng`;
     el.switchLineCount.textContent = String(lines);
     el.btnClear.disabled = !raw;
@@ -731,7 +760,7 @@ public class CrystalCoreMod {
     const files = [];
 
     for (const ch of chunks) {
-      if (ch.content.startsWith('{') && ch.content.endsWith('}')) {
+      if (ch.content.length <= 500000 && ch.content.startsWith('{') && ch.content.endsWith('}')) {
         try {
           JSON.parse(ch.content);
         } catch (err) {
@@ -753,6 +782,7 @@ public class CrystalCoreMod {
     ].join('\n');
 
     const iconBytes = await getIconBytes();
+    if (seq !== state.buildSeq) return;
 
     if (format === 'jar') {
       const loader = el.cfgLoader.value;
@@ -895,40 +925,42 @@ public class CrystalCoreMod {
     }
 
     files.push({path: 'LUU_Y_CAN_CO.txt', content: noteText});
+    // Precompute byte lengths once for instant file-tree rendering
+    for (const f of files) {
+      f._size = f.binary ? f.content.byteLength : f.content.length;
+    }
     state.builtFiles = files;
     state.archiveName = `${modId}-${version}.${format}`;
+    // Lazy-build ZIP/Gradle blobs on download click to eliminate typing & mod-loading lag
+    state.archiveBlob = null;
+    state.gradleBlob = null;
 
-    if (typeof window.JSZip === 'function') {
-      const zip = new window.JSZip();
-      for (const f of files) zip.file(f.path, f.content);
-      state.archiveBlob = await zip.generateAsync({type: 'blob', compression: 'DEFLATE'});
-      if (format === 'jar') {
-        state.gradleBlob = await buildGradleZip(
-          modName,
-          modId,
-          version,
-          author,
-          el.cfgLoader.value,
-          el.cfgMcJava.value.trim() || '1.21.1',
-          files
-        );
-        state.gradleName = `${modId}-${version}-gradle.zip`;
-      } else {
-        state.gradleBlob = null;
-        state.gradleName = '';
-      }
+    if (format === 'jar') {
+      state.lastGradleMeta = {
+        modName,
+        modId,
+        version,
+        author,
+        loader: el.cfgLoader.value,
+        mcVer: el.cfgMcJava.value.trim() || '1.21.1',
+      };
+      state.gradleName = `${modId}-${version}-gradle.zip`;
     } else {
-      state.archiveBlob = null;
-      state.gradleBlob = null;
+      state.lastGradleMeta = null;
+      state.gradleName = '';
+    }
+
+    const hasZipLib = typeof window.JSZip === 'function';
+    if (!hasZipLib) {
       diags.push({
         type: 'warning',
         text: 'Không tải được thư viện nén ZIP từ CDN (kiểm tra kết nối mạng). Bạn vẫn xem và sao chép được từng file bên phải.',
       });
     }
 
-    el.btnDownload.disabled = !state.archiveBlob;
+    el.btnDownload.disabled = !hasZipLib || !files.length;
     el.btnDownload.textContent = `Tải .${format}`;
-    el.btnGradle.classList.toggle('hidden', !(format === 'jar' && state.gradleBlob));
+    el.btnGradle.classList.toggle('hidden', !(format === 'jar' && hasZipLib));
     el.btnRebuild.disabled = false;
     el.metaName.textContent = modName;
     el.metaTarget.textContent = `.${format} · ${files.length} tệp`;
@@ -947,6 +979,7 @@ public class CrystalCoreMod {
       .map((d) => `<div class="diag-item ${d.type}">${escapeHtml(d.text)}</div>`)
       .join('');
 
+    state.previewShowFull = false;
     renderTree();
     renderNotes(reqReport);
   }
@@ -957,31 +990,55 @@ public class CrystalCoreMod {
     if (!state.selectedPath || !state.builtFiles.some((f) => f.path === state.selectedPath)) {
       state.selectedPath = state.builtFiles[0].path;
     }
+    const frag = document.createDocumentFragment();
     state.builtFiles.forEach((f) => {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.dataset.path = f.path;
       btn.className = 'file-item' + (state.selectedPath === f.path ? ' active' : '');
-      const size = f.binary ? f.content.byteLength : new TextEncoder().encode(f.content).length;
+      const size = typeof f._size === 'number' ? f._size : f.binary ? f.content.byteLength : f.content.length;
       btn.innerHTML = `<span>${escapeHtml(f.path)}</span><span class="muted">${formatBytes(size)}</span>`;
       btn.addEventListener('click', () => {
+        if (state.selectedPath === f.path) return;
         state.selectedPath = f.path;
+        state.previewShowFull = false;
+        el.fileTree.querySelectorAll('.file-item.active').forEach((node) => node.classList.remove('active'));
+        btn.classList.add('active');
         showPreviewFile(f);
-        renderTree();
       });
-      el.fileTree.appendChild(btn);
+      frag.appendChild(btn);
     });
+    el.fileTree.appendChild(frag);
     const active = state.builtFiles.find((f) => f.path === state.selectedPath);
     if (active) showPreviewFile(active);
   }
 
+  const PREVIEW_CHAR_LIMIT = 150000;
+
   function showPreviewFile(f) {
     el.previewPath.textContent = f.path;
+    const oldBar = el.previewContent.parentElement?.querySelector('.preview-truncated-bar');
+    if (oldBar) oldBar.remove();
+
     if (f.binary) {
       el.previewContent.textContent = '[Ảnh PNG icon được nhúng trực tiếp vào gói mod]';
       el.btnCopyPreview.hidden = true;
+      return;
+    }
+
+    el.btnCopyPreview.hidden = false;
+    if (!state.previewShowFull && f.content.length > PREVIEW_CHAR_LIMIT) {
+      const bar = document.createElement('div');
+      bar.className = 'preview-truncated-bar';
+      bar.innerHTML = `<span>Tệp lớn (${formatBytes(f.content.length)}) — đang hiển thị 150 KB đầu để tránh lag.</span><button type="button" class="btn-ghost">Hiện toàn bộ</button>`;
+      bar.querySelector('button')?.addEventListener('click', () => {
+        state.previewShowFull = true;
+        showPreviewFile(f);
+      });
+      el.previewContent.parentElement?.insertBefore(bar, el.previewContent);
+      el.previewContent.textContent = f.content.slice(0, PREVIEW_CHAR_LIMIT) + '\n\n... (đã thu gọn phần sau để mượt máy — sao chép và tải mod vẫn đầy đủ 100%)';
     } else {
       el.previewContent.textContent = f.content;
-      el.btnCopyPreview.hidden = false;
     }
   }
 
@@ -1218,8 +1275,14 @@ public class CrystalCoreMod {
   });
 
   el.editor.addEventListener('input', () => {
+    const raw = el.editor.value;
+    const lines = fastLineCount(raw);
+    el.lineCount.textContent = `${lines} dòng`;
+    el.switchLineCount.textContent = String(lines);
+    el.btnClear.disabled = !raw;
     clearTimeout(state.buildTimer);
-    state.buildTimer = setTimeout(() => void rebuild(), 240);
+    const delay = raw.length > 120000 ? 750 : raw.length > 30000 ? 450 : 240;
+    state.buildTimer = setTimeout(() => void rebuild(), delay);
   });
 
   [
@@ -1234,7 +1297,10 @@ public class CrystalCoreMod {
     el.cfgScriptVer,
     el.cfgTick,
   ].forEach((input) => {
-    input.addEventListener('input', () => void rebuild());
+    input.addEventListener('input', () => {
+      clearTimeout(state.buildTimer);
+      state.buildTimer = setTimeout(() => void rebuild(), 180);
+    });
     input.addEventListener('change', () => void rebuild());
   });
 
@@ -1248,6 +1314,7 @@ public class CrystalCoreMod {
       const text = await navigator.clipboard.readText();
       if (!text.trim()) return showToast('Clipboard đang trống');
       el.editor.value = text;
+      setMobilePane('editor');
       void rebuild();
       showToast('Đã dán code từ clipboard');
     } catch {
@@ -1264,17 +1331,58 @@ public class CrystalCoreMod {
     void rebuild();
   });
 
-  el.btnDownload.addEventListener('click', () => {
-    if (!state.archiveBlob) return;
-    downloadBlob(state.archiveBlob, state.archiveName);
-    saveHistoryEntry();
-    showToast(`Đã tải xuống ${state.archiveName}`);
+  el.btnDownload.addEventListener('click', async () => {
+    if (!state.builtFiles.length || typeof window.JSZip !== 'function') return;
+    const prevLabel = el.btnDownload.textContent;
+    el.btnDownload.disabled = true;
+    el.btnDownload.textContent = 'Đang nén...';
+    try {
+      if (!state.archiveBlob) {
+        const zip = new window.JSZip();
+        for (const f of state.builtFiles) zip.file(f.path, f.content);
+        state.archiveBlob = await zip.generateAsync({
+          type: 'blob',
+          compression: 'DEFLATE',
+          compressionOptions: {level: 1},
+        });
+      }
+      downloadBlob(state.archiveBlob, state.archiveName);
+      saveHistoryEntry();
+      showToast(`Đã tải xuống ${state.archiveName}`);
+    } catch {
+      showToast('Chưa thể nén gói mod lúc này.');
+    } finally {
+      el.btnDownload.disabled = !state.builtFiles.length;
+      el.btnDownload.textContent = prevLabel;
+    }
   });
 
-  el.btnGradle.addEventListener('click', () => {
-    if (!state.gradleBlob) return;
-    downloadBlob(state.gradleBlob, state.gradleName);
-    showToast(`Đã tải bộ Gradle ${state.gradleName}`);
+  el.btnGradle.addEventListener('click', async () => {
+    if (!state.builtFiles.length || !state.lastGradleMeta || typeof window.JSZip !== 'function') return;
+    const prevLabel = el.btnGradle.textContent;
+    el.btnGradle.disabled = true;
+    el.btnGradle.textContent = 'Đang nén...';
+    try {
+      if (!state.gradleBlob) {
+        const g = state.lastGradleMeta;
+        state.gradleBlob = await buildGradleZip(
+          g.modName,
+          g.modId,
+          g.version,
+          g.author,
+          g.loader,
+          g.mcVer,
+          state.builtFiles
+        );
+      }
+      downloadBlob(state.gradleBlob, state.gradleName);
+      showToast(`Đã tải bộ Gradle ${state.gradleName}`);
+    } catch {
+      showToast('Chưa thể nén dự án Gradle lúc này.');
+    } finally {
+      el.btnGradle.disabled = false;
+      el.btnGradle.textContent = prevLabel;
+    }
   });
 
   el.btnClearHistory.addEventListener('click', () => {
@@ -1286,22 +1394,32 @@ public class CrystalCoreMod {
 
   el.btnCopyPreview.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(el.previewContent.textContent);
-      showToast('Đã sao chép nội dung tệp');
+      const active = state.builtFiles.find((f) => f.path === state.selectedPath);
+      const fullText = active && !active.binary ? active.content : el.previewContent.textContent;
+      await navigator.clipboard.writeText(fullText);
+      showToast('Đã sao chép toàn bộ nội dung tệp');
     } catch {
       showToast('Không thể sao chép tự động');
     }
   });
 
+  const TEXT_EXT_RE = /\.(java|js|mjs|ts|json|mcfunction|lang|toml|mcmeta|txt|properties|gradle|xml)$/i;
+
   async function importFiles(fileList) {
     const files = Array.from(fileList || []);
+    if (!files.length) return;
     const parts = [];
+    let skippedBin = 0;
+    let totalChars = 0;
+    let routedToMerger = 0;
+
     for (const file of files) {
       if (file.type.startsWith('image/')) {
         const reader = new FileReader();
         reader.onload = () => {
           if (typeof reader.result === 'string') {
             state.customIconDataUrl = reader.result;
+            state.iconCacheKey = '';
             updateIconPreviews();
             void rebuild();
             showToast(`Đã cập nhật icon từ ${file.name}`);
@@ -1310,12 +1428,63 @@ public class CrystalCoreMod {
         reader.readAsDataURL(file);
         continue;
       }
-      parts.push(`// file: ${file.name}\n${await file.text()}`);
+
+      if (/\.(zip|mcpack|mcaddon|jar)$/i.test(file.name)) {
+        if (typeof window.JSZip !== 'function') {
+          showToast('Cần JSZip để đọc tệp nén.');
+          continue;
+        }
+        showToast(`Đang đọc ${file.name}...`);
+        await nextTick();
+        try {
+          const zip = await JSZip.loadAsync(await file.arrayBuffer());
+          const textEntries = Object.values(zip.files).filter(
+            (e) => !e.dir && TEXT_EXT_RE.test(e.name) && !e.name.startsWith('__MACOSX/')
+          );
+          if (textEntries.length > 60 || textEntries.length === 0) {
+            routedToMerger += 1;
+            const info = await inspectUploadFile(file);
+            mergeState.items.push(info);
+            renderMergeList();
+            continue;
+          }
+          for (const entry of textEntries) {
+            const cleanName = normalizeZipPath(entry.name);
+            if (!cleanName) continue;
+            const content = await entry.async('string');
+            if (totalChars + content.length > 1500000) {
+              skippedBin += 1;
+              continue;
+            }
+            totalChars += content.length;
+            parts.push(`// file: ${cleanName}\n${content}`);
+          }
+        } catch {
+          showToast(`Không đọc được tệp nén ${file.name}`);
+        }
+        continue;
+      }
+
+      if (file.size > 2 * 1024 * 1024) {
+        showToast(`Bỏ qua ${file.name} (> 2 MB). Hãy dùng mục Ghép pack cho tệp lớn.`);
+        continue;
+      }
+      const txt = await file.text();
+      parts.push(`// file: ${file.name}\n${txt}`);
     }
+
     if (parts.length) {
       el.editor.value = parts.join('\n\n');
+      el.editor.scrollTop = 0;
+      setMobilePane('editor');
       void rebuild();
-      showToast(`Đã nạp ${parts.length} tệp`);
+      showToast(
+        `Đã nạp ${parts.length} tệp code${skippedBin ? ` (bỏ qua ${skippedBin} tệp quá lớn)` : ''}`
+      );
+    }
+    if (routedToMerger > 0) {
+      document.getElementById('mergerModal')?.classList.remove('hidden');
+      showToast(`Đã chuyển ${routedToMerger} gói lớn/nhị phân sang mục Ghép pack`);
     }
   }
 
@@ -1324,18 +1493,29 @@ public class CrystalCoreMod {
     e.target.value = '';
   });
 
-  // Drag & Drop support
-  el.dropZone.addEventListener('dragover', (e) => {
+  // Drag & Drop support (counter prevents stuck overlay hiding code)
+  let dragDepth = 0;
+  el.dropZone.addEventListener('dragenter', (e) => {
     e.preventDefault();
+    dragDepth += 1;
     el.dropOverlay.classList.remove('hidden');
   });
+  el.dropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
   el.dropZone.addEventListener('dragleave', () => {
-    el.dropOverlay.classList.add('hidden');
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) el.dropOverlay.classList.add('hidden');
   });
   el.dropZone.addEventListener('drop', (e) => {
     e.preventDefault();
+    dragDepth = 0;
     el.dropOverlay.classList.add('hidden');
     void importFiles(e.dataTransfer?.files);
+  });
+  window.addEventListener('dragend', () => {
+    dragDepth = 0;
+    el.dropOverlay.classList.add('hidden');
   });
 
   el.tabFiles.addEventListener('click', () => switchTab('files'));
@@ -1682,6 +1862,1105 @@ public class CrystalCoreMod {
     });
   });
 
+  // =========================================================================
+  // Pack Merger Engine (Unlimited .zip / .mcpack / .mcaddon / .jar merging)
+  // =========================================================================
+  const mergeEl = {
+    modeGroup: document.getElementById('mergeModeGroup'),
+    modeHint: document.getElementById('mergeModeHint'),
+    dropZone: document.getElementById('mergeDropZone'),
+    fileInput: document.getElementById('mergeFileInput'),
+    listTitle: document.getElementById('mergeListTitle'),
+    list: document.getElementById('mergeList'),
+    btnClear: document.getElementById('btnMergeClear'),
+    name: document.getElementById('mergeName'),
+    version: document.getElementById('mergeVersion'),
+    desc: document.getElementById('mergeDesc'),
+    conflict: document.getElementById('mergeConflict'),
+    smartJson: document.getElementById('mergeSmartJson'),
+    subfolderWrap: document.getElementById('mergeSubfolderWrap'),
+    subfolder: document.getElementById('mergeSubfolder'),
+    report: document.getElementById('mergeReport'),
+    summaryMeta: document.getElementById('mergeSummaryMeta'),
+    btnRun: document.getElementById('btnMergeRun'),
+  };
+
+  const mergeState = {
+    mode: 'pe-addon', // 'pe-addon' | 'java-rp' | 'archive'
+    items: [], // { id, file, name, size, entryCount, typeLabel, bpCount, rpCount, javaRpCount, javaMod, error }
+    busy: false,
+    nextId: 1,
+  };
+
+  const MERGE_MODE_HINTS = {
+    'pe-addon':
+      'Tự tách Behavior & Resource Pack, gộp item_texture, terrain_texture, sound_definitions, .lang, script và tạo UUID liên kết mới.',
+    'java-rp':
+      'Tự bóc thư mục bọc, gộp assets/, lang (.json/.lang), sounds.json, atlases, font, overrides models và cập nhật pack.mcmeta.',
+    archive:
+      'Gộp không giới hạn file .zip, .mcpack, .mcaddon, .jar thành 1 tệp .zip duy nhất (có tùy chọn tách thư mục riêng).',
+  };
+
+  const utf8Dec = new TextDecoder('utf-8');
+  const utf8Enc = new TextEncoder();
+
+  function normalizeZipPath(p) {
+    const clean = String(p || '')
+      .replace(/\\/g, '/')
+      .replace(/^(\.\/|\/)+/, '')
+      .replace(/\/{2,}/g, '/');
+    if (!clean || clean.endsWith('/')) return '';
+    if (
+      clean.startsWith('__MACOSX/') ||
+      clean.includes('/__MACOSX/') ||
+      /(^|\/)\.DS_Store$/i.test(clean) ||
+      /(^|\/)Thumbs\.db$/i.test(clean)
+    ) {
+      return '';
+    }
+    return clean;
+  }
+
+  function isSubArchivePath(p) {
+    return /\.(mcpack|mcaddon|zip)$/i.test(p);
+  }
+
+  function parseJsonLoose(text) {
+    if (typeof text !== 'string') return null;
+    let s = text.replace(/^\uFEFF/, '');
+    try {
+      return JSON.parse(s);
+    } catch {
+      // Strip // and /* */ comments outside string literals, then trailing commas
+      let out = '';
+      let inStr = false;
+      let esc = false;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        const next = s[i + 1];
+        if (inStr) {
+          out += ch;
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') {
+          inStr = true;
+          out += ch;
+        } else if (ch === '/' && next === '/') {
+          while (i < s.length && s[i] !== '\n') i++;
+          if (i < s.length) out += '\n';
+        } else if (ch === '/' && next === '*') {
+          i += 2;
+          while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++;
+          i++;
+        } else {
+          out += ch;
+        }
+      }
+      out = out.replace(/,\s*([}\]])/g, '$1');
+      try {
+        return JSON.parse(out);
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  function compareVerTuple(a, b) {
+    for (let i = 0; i < 3; i++) {
+      const diff = (a[i] || 0) - (b[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+
+  function compareSemverStr(a, b) {
+    const strip = (v) => String(v || '0.0.0').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+    const av = strip(a);
+    const bv = strip(b);
+    for (let i = 0; i < Math.max(av.length, bv.length); i++) {
+      const d = (av[i] || 0) - (bv[i] || 0);
+      if (d !== 0) return d;
+    }
+    return String(a).includes('beta') ? -1 : String(b).includes('beta') ? 1 : 0;
+  }
+
+  function uniqueRenamedPath(map, relPath) {
+    if (!map.has(relPath)) return relPath;
+    const slashIdx = relPath.lastIndexOf('/');
+    const dir = slashIdx >= 0 ? relPath.slice(0, slashIdx + 1) : '';
+    const base = slashIdx >= 0 ? relPath.slice(slashIdx + 1) : relPath;
+    const dotIdx = base.lastIndexOf('.');
+    const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+    const ext = dotIdx > 0 ? base.slice(dotIdx) : '';
+    let n = 1;
+    while (map.has(`${dir}${stem}_${n}${ext}`)) n++;
+    return `${dir}${stem}_${n}${ext}`;
+  }
+
+  function putEntryWithConflict(map, relPath, bytes, conflict, stats, source) {
+    if (!map.has(relPath)) {
+      map.set(relPath, {bytes, source});
+      return relPath;
+    }
+    if (conflict === 'first') {
+      stats.skipped += 1;
+      return null;
+    }
+    if (conflict === 'rename') {
+      const target = uniqueRenamedPath(map, relPath);
+      map.set(target, {bytes, source});
+      stats.renamed += 1;
+      return target;
+    }
+    // default: 'last' (overwrite)
+    map.set(relPath, {bytes, source});
+    stats.overwritten += 1;
+    return relPath;
+  }
+
+  function mergeLangText(existingBytes, incomingBytes, conflict) {
+    const parseLines = (bytes) => {
+      const text = utf8Dec.decode(bytes).replace(/^\uFEFF/, '');
+      const lines = text.split(/\r?\n/);
+      const map = new Map();
+      const extras = [];
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('##') || trimmed.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq > 0) {
+          const key = line.slice(0, eq).trim();
+          const val = line.slice(eq + 1);
+          map.set(key, val);
+        } else {
+          extras.push(line);
+        }
+      }
+      return {map, extras};
+    };
+    const base = parseLines(existingBytes);
+    const inc = parseLines(incomingBytes);
+    for (const [k, v] of inc.map.entries()) {
+      if (!base.map.has(k) || conflict !== 'first') {
+        base.map.set(k, v);
+      }
+    }
+    const out = [];
+    for (const [k, v] of base.map.entries()) out.push(`${k}=${v}`);
+    for (const e of [...base.extras, ...inc.extras]) {
+      if (e.trim() && !out.includes(e)) out.push(e);
+    }
+    return utf8Enc.encode(out.join('\n') + '\n');
+  }
+
+  function mergeObjectKeyedJson(existingObj, incomingObj, conflict) {
+    const out = {...existingObj};
+    for (const [k, v] of Object.entries(incomingObj)) {
+      if (!(k in out) || conflict !== 'first') {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function mergeUniqueArray(a, b) {
+    const seen = new Set();
+    const out = [];
+    for (const item of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+      const key = typeof item === 'string' ? item : JSON.stringify(item);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function classifyBedrockManifest(manifestObj, filePaths) {
+    if (manifestObj && Array.isArray(manifestObj.modules)) {
+      for (const m of manifestObj.modules) {
+        const t = String(m?.type || '').toLowerCase();
+        if (t === 'data' || t === 'script') return 'bp';
+        if (t === 'resources' || t === 'skin_pack') return 'rp';
+      }
+    }
+    const joined = filePaths.join('\n').toLowerCase();
+    if (/(^|\/)(entities|items|recipes|scripts|functions|loot_tables|spawn_rules|trading)\//.test(joined)) {
+      return 'bp';
+    }
+    if (/(^|\/)(textures|models|sounds|ui|texts|particles|render_controllers|animations)\//.test(joined)) {
+      return 'rp';
+    }
+    return 'bp';
+  }
+
+  async function extractZipTree(zip, depth = 0) {
+    const files = new Map(); // normPath -> Uint8Array
+    const nestedPacks = []; // { name, files: Map }
+    const entries = Object.values(zip.files);
+
+    for (const entry of entries) {
+      if (entry.dir) continue;
+      const cleanPath = normalizeZipPath(entry.name);
+      if (!cleanPath) continue;
+      const bytes = await entry.async('uint8array');
+
+      if (depth < 2 && isSubArchivePath(cleanPath)) {
+        try {
+          const subZip = await JSZip.loadAsync(bytes);
+          const subExtracted = await extractZipTree(subZip, depth + 1);
+          if (subExtracted.files.size > 0) {
+            nestedPacks.push({name: cleanPath, files: subExtracted.files});
+          }
+          for (const np of subExtracted.nestedPacks) nestedPacks.push(np);
+          continue;
+        } catch {
+          // treat as regular binary file if not a valid zip
+        }
+      }
+      files.set(cleanPath, bytes);
+    }
+
+    return {files, nestedPacks};
+  }
+
+  function splitBedrockPacks(filesMap, sourceName) {
+    const allPaths = [...filesMap.keys()];
+    const manifestDirs = [];
+    for (const p of allPaths) {
+      if (/(^|\/)manifest\.json$/i.test(p)) {
+        const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '';
+        manifestDirs.push(dir);
+      }
+    }
+
+    const packs = [];
+    if (manifestDirs.length > 0) {
+      // Sort longest prefix first so nested manifests match properly
+      manifestDirs.sort((a, b) => b.length - a.length);
+      const bucket = new Map(manifestDirs.map((d) => [d, new Map()]));
+
+      for (const [p, bytes] of filesMap.entries()) {
+        const ownerDir = manifestDirs.find((d) => d === '' || p.startsWith(d));
+        if (ownerDir !== undefined) {
+          const rel = ownerDir ? p.slice(ownerDir.length) : p;
+          if (rel) bucket.get(ownerDir).set(rel, bytes);
+        }
+      }
+
+      for (const [dir, subMap] of bucket.entries()) {
+        const manifestBytes = subMap.get('manifest.json') || subMap.get('MANIFEST.JSON');
+        const manifestObj = manifestBytes ? parseJsonLoose(utf8Dec.decode(manifestBytes)) : null;
+        const kind = classifyBedrockManifest(manifestObj, [...subMap.keys()]);
+        packs.push({
+          kind,
+          source: dir ? `${sourceName}/${dir.replace(/\/$/, '')}` : sourceName,
+          manifest: manifestObj,
+          files: subMap,
+        });
+      }
+      return packs;
+    }
+
+    // Fallback: detect raw BP/ and RP/ folders without manifest.json
+    const bpMap = new Map();
+    const rpMap = new Map();
+    for (const [p, bytes] of filesMap.entries()) {
+      const mBp = p.match(/(?:^|\/)(?:BP|behavior_pack|behavior)\/(.+)$/i);
+      const mRp = p.match(/(?:^|\/)(?:RP|resource_pack|resource)\/(.+)$/i);
+      if (mBp) bpMap.set(mBp[1], bytes);
+      else if (mRp) rpMap.set(mRp[1], bytes);
+    }
+    if (bpMap.size > 0) packs.push({kind: 'bp', source: `${sourceName}/BP`, manifest: null, files: bpMap});
+    if (rpMap.size > 0) packs.push({kind: 'rp', source: `${sourceName}/RP`, manifest: null, files: rpMap});
+    if (packs.length === 0 && filesMap.size > 0) {
+      const kind = classifyBedrockManifest(null, allPaths);
+      packs.push({kind, source: sourceName, manifest: null, files: filesMap});
+    }
+    return packs;
+  }
+
+  function unwrapJavaRpFiles(filesMap) {
+    const allPaths = [...filesMap.keys()];
+    let mcmetaPrefix = null;
+    for (const p of allPaths) {
+      if (/(^|\/)pack\.mcmeta$/i.test(p)) {
+        const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '';
+        if (mcmetaPrefix === null || dir.length < mcmetaPrefix.length) mcmetaPrefix = dir;
+      }
+    }
+    if (mcmetaPrefix === null) {
+      for (const p of allPaths) {
+        const idx = p.toLowerCase().indexOf('assets/');
+        if (idx >= 0) {
+          const dir = p.slice(0, idx);
+          if (mcmetaPrefix === null || dir.length < mcmetaPrefix.length) mcmetaPrefix = dir;
+        }
+      }
+    }
+    if (!mcmetaPrefix) return filesMap;
+    const out = new Map();
+    for (const [p, bytes] of filesMap.entries()) {
+      if (p.startsWith(mcmetaPrefix)) {
+        const rel = p.slice(mcmetaPrefix.length);
+        if (rel) out.set(rel, bytes);
+      }
+    }
+    return out;
+  }
+
+  // Fast metadata-only archive inspection (avoids decompressing huge textures/audio on upload)
+  async function inspectUploadFile(file) {
+    const item = {
+      id: mergeState.nextId++,
+      file,
+      name: file.name,
+      size: file.size || 0,
+      entryCount: 0,
+      bpCount: 0,
+      rpCount: 0,
+      javaRpCount: 0,
+      javaMod: false,
+      typeLabel: 'ZIP',
+      error: null,
+    };
+    try {
+      const buf = await file.arrayBuffer();
+      const zip = await JSZip.loadAsync(buf);
+      const fileEntries = Object.values(zip.files).filter((e) => !e.dir);
+      const paths = [];
+      let nestedCount = 0;
+
+      for (const e of fileEntries) {
+        const clean = normalizeZipPath(e.name);
+        if (!clean) continue;
+        paths.push(clean);
+        if (isSubArchivePath(clean)) nestedCount += 1;
+      }
+      item.entryCount = paths.length;
+
+      let hasJavaMod = /\.jar$/i.test(file.name);
+      let hasAssets = false;
+      let hasMcmeta = false;
+
+      for (const p of paths) {
+        if (/(^|\/)(fabric\.mod\.json|META-INF\/mods\.toml|META-INF\/neoforge\.mods\.toml)$/i.test(p)) {
+          hasJavaMod = true;
+        }
+        if (/(^|\/)pack\.mcmeta$/i.test(p)) hasMcmeta = true;
+        if (/(^|\/)assets\//i.test(p)) hasAssets = true;
+      }
+
+      // Only decompress tiny manifest.json files to classify BP vs RP
+      const manifestEntries = fileEntries.filter((e) => /(^|\/)manifest\.json$/i.test(e.name)).slice(0, 20);
+      for (const me of manifestEntries) {
+        try {
+          const text = await me.async('string');
+          const obj = parseJsonLoose(text);
+          const kind = classifyBedrockManifest(obj, paths);
+          if (kind === 'bp') item.bpCount += 1;
+          else item.rpCount += 1;
+        } catch {
+          // ignore invalid manifest
+        }
+      }
+
+      if (hasJavaMod) {
+        item.javaMod = true;
+        if (hasAssets) item.javaRpCount = 1;
+        item.typeLabel = 'Java Mod (.jar)';
+      } else if (item.bpCount > 0 && item.rpCount > 0) {
+        item.typeLabel = `PE Addon (${item.bpCount} BP + ${item.rpCount} RP)`;
+      } else if (item.bpCount > 0) {
+        item.typeLabel = `PE Behavior (${item.bpCount})`;
+      } else if (item.rpCount > 0) {
+        item.typeLabel = `PE Resource (${item.rpCount})`;
+      } else if (nestedCount > 0 && /\.(mcaddon|zip)$/i.test(file.name)) {
+        item.typeLabel = `Gói lồng (${nestedCount} pack con)`;
+      } else if (hasMcmeta || hasAssets) {
+        item.javaRpCount = 1;
+        item.typeLabel = 'Java Resource Pack';
+      } else {
+        item.typeLabel = 'Tệp nén ZIP';
+      }
+    } catch {
+      item.error = 'Không đọc được tệp nén (hỏng hoặc không đúng định dạng .zip/.mcpack/.mcaddon/.jar)';
+      item.typeLabel = 'Lỗi tệp';
+    }
+    return item;
+  }
+
+  function renderMergeList() {
+    const items = mergeState.items;
+    const totalBytes = items.reduce((s, it) => s + it.size, 0);
+    mergeEl.listTitle.textContent = `Danh sách pack đã thêm (${items.length})`;
+    mergeEl.btnClear.hidden = items.length === 0;
+    mergeEl.summaryMeta.textContent = `${items.length} gói · ${formatBytes(totalBytes)}`;
+    const validCount = items.filter((it) => !it.error).length;
+    mergeEl.btnRun.disabled = mergeState.busy || validCount === 0;
+
+    if (!items.length) {
+      mergeEl.list.innerHTML =
+        '<div class="empty-msg">Chưa có tệp nào. Tải lên ít nhất 1 file .zip / .mcpack / .mcaddon / .jar để bắt đầu ghép.</div>';
+      return;
+    }
+
+    mergeEl.list.innerHTML = items
+      .map(
+        (it, idx) => `
+        <div class="merge-item" data-merge-id="${it.id}">
+          <div class="merge-item-main">
+            <span class="merge-index">#${idx + 1}</span>
+            <div class="merge-item-info">
+              <div class="merge-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+              <div class="merge-item-meta">
+                ${
+                  it.error
+                    ? `<span class="merge-err">${escapeHtml(it.error)}</span>`
+                    : `<span class="merge-type-label">${escapeHtml(it.typeLabel)}</span><span>${it.entryCount} tệp</span><span>${formatBytes(it.size)}</span>`
+                }
+              </div>
+            </div>
+          </div>
+          <div class="merge-item-actions">
+            <button type="button" class="merge-icon-btn" data-act="up" title="Đẩy lên trên" ${idx === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="merge-icon-btn" data-act="down" title="Đẩy xuống dưới" ${idx === items.length - 1 ? 'disabled' : ''}>↓</button>
+            <button type="button" class="merge-icon-btn danger-hover" data-act="remove" title="Xóa gói này">Xóa</button>
+          </div>
+        </div>`
+      )
+      .join('');
+
+    mergeEl.list.querySelectorAll('.merge-item').forEach((row) => {
+      const id = Number(row.dataset.mergeId);
+      const idx = mergeState.items.findIndex((x) => x.id === id);
+      if (idx < 0) return;
+      row.querySelector('[data-act="up"]')?.addEventListener('click', () => {
+        if (idx <= 0) return;
+        const tmp = mergeState.items[idx - 1];
+        mergeState.items[idx - 1] = mergeState.items[idx];
+        mergeState.items[idx] = tmp;
+        renderMergeList();
+      });
+      row.querySelector('[data-act="down"]')?.addEventListener('click', () => {
+        if (idx >= mergeState.items.length - 1) return;
+        const tmp = mergeState.items[idx + 1];
+        mergeState.items[idx + 1] = mergeState.items[idx];
+        mergeState.items[idx] = tmp;
+        renderMergeList();
+      });
+      row.querySelector('[data-act="remove"]')?.addEventListener('click', () => {
+        mergeState.items.splice(idx, 1);
+        renderMergeList();
+      });
+    });
+  }
+
+  function showMergeReport(title, lines, isError = false) {
+    mergeEl.report.classList.toggle('error', isError);
+    mergeEl.report.innerHTML = `<div class="merge-report-title">${escapeHtml(title)}</div>${
+      lines && lines.length ? `<ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>` : ''
+    }`;
+    mergeEl.report.classList.remove('hidden');
+  }
+
+  async function addMergeFiles(fileList) {
+    const incoming = [...(fileList || [])];
+    if (!incoming.length) return;
+    mergeEl.report.classList.add('hidden');
+    mergeState.busy = true;
+    mergeEl.btnRun.disabled = true;
+    mergeEl.btnRun.textContent = 'Đang đọc tệp...';
+
+    try {
+      for (let i = 0; i < incoming.length; i += 1) {
+        mergeEl.btnRun.textContent = `Đang đọc ${i + 1}/${incoming.length}...`;
+        await nextTick();
+        const info = await inspectUploadFile(incoming[i]);
+        mergeState.items.push(info);
+        renderMergeList();
+      }
+      showToast(`Đã thêm ${incoming.length} tệp vào danh sách ghép`);
+    } finally {
+      mergeState.busy = false;
+      mergeEl.btnRun.textContent = 'Ghép & Tải xuống';
+      renderMergeList();
+    }
+  }
+
+  function updateMergeModeUI() {
+    mergeEl.modeGroup.querySelectorAll('button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mergeMode === mergeState.mode);
+    });
+    mergeEl.modeHint.textContent = MERGE_MODE_HINTS[mergeState.mode] || '';
+    const isArchive = mergeState.mode === 'archive';
+    mergeEl.subfolderWrap.classList.toggle('hidden', !isArchive);
+  }
+
+  async function runPeAddonMerge(validItems, opts, stats, warnings) {
+    const bpMap = new Map();
+    const rpMap = new Map();
+    const scriptEntries = []; // { importPath }
+    const scriptDeps = new Map(); // module_name -> version string
+    let minEngine = [1, 21, 0];
+    let bpIcon = null;
+    let rpIcon = null;
+    let bpCount = 0;
+    let rpCount = 0;
+    let scriptPackIdx = 0;
+
+    for (const item of validItems) {
+      const zip = await JSZip.loadAsync(await item.file.arrayBuffer());
+      const {files, nestedPacks} = await extractZipTree(zip, 0);
+      const packSources = [];
+      if (nestedPacks.length > 0) {
+        for (const np of nestedPacks) packSources.push(...splitBedrockPacks(np.files, np.name));
+      }
+      if (files.size > 0) {
+        packSources.push(...splitBedrockPacks(files, item.name));
+      }
+
+      for (const pk of packSources) {
+        const isBp = pk.kind === 'bp';
+        const targetMap = isBp ? bpMap : rpMap;
+        if (isBp) bpCount += 1;
+        else rpCount += 1;
+
+        if (pk.manifest) {
+          const eng = pk.manifest?.header?.min_engine_version;
+          if (Array.isArray(eng) && eng.length >= 2 && compareVerTuple(eng, minEngine) > 0) {
+            minEngine = [eng[0] || 1, eng[1] || 0, eng[2] || 0];
+          }
+          if (isBp && Array.isArray(pk.manifest.dependencies)) {
+            for (const dep of pk.manifest.dependencies) {
+              if (dep && dep.module_name && dep.version) {
+                const verStr = Array.isArray(dep.version) ? dep.version.join('.') : String(dep.version);
+                const prev = scriptDeps.get(dep.module_name);
+                if (!prev || compareSemverStr(verStr, prev) > 0) {
+                  scriptDeps.set(dep.module_name, verStr);
+                }
+              }
+            }
+          }
+        }
+
+        // Handle scripts safely when smartJson is enabled and pack has scripts/
+        const hasScripts = isBp && [...pk.files.keys()].some((k) => /^scripts\//i.test(k));
+        let scriptEntry = null;
+        if (hasScripts && pk.manifest && Array.isArray(pk.manifest.modules)) {
+          const sm = pk.manifest.modules.find((m) => String(m?.type || '').toLowerCase() === 'script');
+          if (sm && typeof sm.entry === 'string') scriptEntry = normalizeZipPath(sm.entry);
+        }
+        if (hasScripts && !scriptEntry) {
+          const guess = [...pk.files.keys()].find((k) => /^scripts\/main\.(js|mjs)$/i.test(k));
+          if (guess) scriptEntry = guess;
+        }
+        const isolateScripts = hasScripts && opts.smartJson && scriptEntry;
+        let scriptSubfolder = '';
+        if (isolateScripts) {
+          scriptPackIdx += 1;
+          scriptSubfolder = `pack_${scriptPackIdx}`;
+        }
+
+        for (const [relPath, bytes] of pk.files.entries()) {
+          const lower = relPath.toLowerCase();
+          if (lower === 'manifest.json') continue;
+          if (lower === 'pack_icon.png' || lower === 'pack_icon.jpg') {
+            if (isBp && !bpIcon) bpIcon = bytes;
+            if (!isBp && !rpIcon) rpIcon = bytes;
+            continue;
+          }
+
+          if (isolateScripts && /^scripts\//i.test(relPath)) {
+            const subRel = relPath.slice('scripts/'.length);
+            const destPath = `scripts/${scriptSubfolder}/${subRel}`;
+            targetMap.set(destPath, {bytes, source: pk.source});
+            if (relPath.toLowerCase() === scriptEntry.toLowerCase()) {
+              scriptEntries.push(`./${scriptSubfolder}/${subRel}`);
+            }
+            continue;
+          }
+
+          // Smart merge Bedrock JSON & .lang files
+          if (opts.smartJson && targetMap.has(relPath)) {
+            const existing = targetMap.get(relPath);
+            if (
+              !isBp &&
+              (lower === 'textures/item_texture.json' || lower === 'textures/terrain_texture.json')
+            ) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && a.texture_data && b.texture_data) {
+                a.texture_data = mergeObjectKeyedJson(a.texture_data, b.texture_data, opts.conflict);
+                targetMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(a, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (!isBp && lower === 'sounds/sound_definitions.json') {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && a.sound_definitions && b.sound_definitions) {
+                a.sound_definitions = mergeObjectKeyedJson(
+                  a.sound_definitions,
+                  b.sound_definitions,
+                  opts.conflict
+                );
+                targetMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(a, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (!isBp && lower === 'sounds.json') {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && typeof a === 'object' && typeof b === 'object') {
+                const merged = mergeObjectKeyedJson(a, b, opts.conflict);
+                targetMap.set(relPath, {
+                  bytes: utf8Enc.encode(JSON.stringify(merged, null, 2)),
+                  source: 'merged',
+                });
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (!isBp && lower === 'texts/languages.json') {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (Array.isArray(a) && Array.isArray(b)) {
+                const merged = mergeUniqueArray(a, b);
+                targetMap.set(relPath, {
+                  bytes: utf8Enc.encode(JSON.stringify(merged, null, 2)),
+                  source: 'merged',
+                });
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (isBp && lower === 'functions/tick.json') {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && Array.isArray(a.values) && Array.isArray(b.values)) {
+                a.values = mergeUniqueArray(a.values, b.values);
+                targetMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(a, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (/^texts\/[^/]+\.lang$/i.test(lower)) {
+              const merged = mergeLangText(existing.bytes, bytes, opts.conflict);
+              targetMap.set(relPath, {bytes: merged, source: 'merged'});
+              stats.smartMerged += 1;
+              continue;
+            }
+          }
+
+          putEntryWithConflict(targetMap, relPath, bytes, opts.conflict, stats, pk.source);
+        }
+      }
+    }
+
+    if (bpMap.size === 0 && rpMap.size === 0) {
+      throw new Error('Không tìm thấy dữ liệu pack Minecraft PE nào trong các tệp đã tải lên.');
+    }
+
+    // Build combined script entrypoint if isolated scripts were collected
+    if (scriptEntries.length > 0) {
+      const entryCode = [
+        '// Combined script entrypoint generated by BlockForge Pack Merger',
+        ...scriptEntries.map((imp) => `import "${imp}";`),
+        '',
+      ].join('\n');
+      bpMap.set('scripts/main.js', {bytes: utf8Enc.encode(entryCode), source: 'merged'});
+      if (scriptEntries.length > 1) {
+        stats.smartMerged += 1;
+        warnings.push(`Đã gộp ${scriptEntries.length} Script API vào scripts/main.js (không ghi đè nhau).`);
+      }
+    }
+
+    const fallbackIcon = await getIconBytes();
+    const verTuple = versionTuple(opts.version);
+    const outZip = new JSZip();
+    const hasBp = bpMap.size > 0;
+    const hasRp = rpMap.size > 0;
+    const rpHeaderUuid = uuid();
+    const bpHeaderUuid = uuid();
+
+    if (hasBp) {
+      const prefix = hasRp ? 'BP/' : '';
+      const modules = [{type: 'data', uuid: uuid(), version: verTuple}];
+      const hasScriptFile = [...bpMap.keys()].some((k) => /^scripts\//i.test(k));
+      if (hasScriptFile) {
+        modules.push({
+          type: 'script',
+          language: 'javascript',
+          uuid: uuid(),
+          version: verTuple,
+          entry: 'scripts/main.js',
+        });
+        if (!scriptDeps.has('@minecraft/server')) scriptDeps.set('@minecraft/server', el.cfgScriptVer.value || '1.13.0');
+      }
+      const dependencies = [];
+      if (hasRp) dependencies.push({uuid: rpHeaderUuid, version: verTuple});
+      for (const [modName, modVer] of scriptDeps.entries()) {
+        dependencies.push({module_name: modName, version: modVer});
+      }
+
+      const bpManifest = {
+        format_version: 2,
+        header: {
+          name: `${opts.name}${hasRp ? ' [BP]' : ''}`,
+          description: opts.desc,
+          uuid: bpHeaderUuid,
+          version: verTuple,
+          min_engine_version: minEngine,
+        },
+        modules,
+        ...(dependencies.length ? {dependencies} : {}),
+      };
+      outZip.file(`${prefix}manifest.json`, JSON.stringify(bpManifest, null, 2));
+      outZip.file(`${prefix}pack_icon.png`, bpIcon || rpIcon || fallbackIcon);
+      for (const [p, entry] of bpMap.entries()) outZip.file(`${prefix}${p}`, entry.bytes);
+    }
+
+    if (hasRp) {
+      const prefix = hasBp ? 'RP/' : '';
+      const rpManifest = {
+        format_version: 2,
+        header: {
+          name: `${opts.name}${hasBp ? ' [RP]' : ''}`,
+          description: opts.desc,
+          uuid: rpHeaderUuid,
+          version: verTuple,
+          min_engine_version: minEngine,
+        },
+        modules: [{type: 'resources', uuid: uuid(), version: verTuple}],
+      };
+      outZip.file(`${prefix}manifest.json`, JSON.stringify(rpManifest, null, 2));
+      outZip.file(`${prefix}pack_icon.png`, rpIcon || bpIcon || fallbackIcon);
+      for (const [p, entry] of rpMap.entries()) outZip.file(`${prefix}${p}`, entry.bytes);
+    }
+
+    const guide = [
+      `=== ${opts.name} (v${opts.version}) ===`,
+      `Được ghép bởi BlockForge Pack Merger`,
+      `Số nguồn Behavior Pack: ${bpCount}`,
+      `Số nguồn Resource Pack: ${rpCount}`,
+      `Tệp được gộp thông minh: ${stats.smartMerged}`,
+      `Tệp ghi đè: ${stats.overwritten} | Đổi tên: ${stats.renamed} | Giữ cũ: ${stats.skipped}`,
+      '',
+      'Danh sách gói nguồn:',
+      ...validItems.map((it, i) => `${i + 1}. ${it.name} (${it.typeLabel})`),
+      '',
+      ...(scriptEntries.length > 0
+        ? ['Lưu ý: Có dùng Script API — hãy bật "Beta APIs" trong Experiments khi tạo thế giới.']
+        : []),
+    ].join('\n');
+    outZip.file('HUONG_DAN_GHEP.txt', guide);
+
+    const ext = hasBp && hasRp ? 'mcaddon' : 'mcpack';
+    const filename = `${slugify(opts.name)}.${ext}`;
+    mergeEl.btnRun.textContent = 'Đang nén...';
+    await nextTick();
+    const blob = await outZip.generateAsync({
+      type: 'blob',
+      compression: 'DEFLATE',
+      compressionOptions: {level: 1},
+    });
+    return {
+      blob,
+      filename,
+      totalFiles: Object.keys(outZip.files).length,
+      extraSummary: `${bpCount} BP, ${rpCount} RP → .${ext}`,
+    };
+  }
+
+  async function runJavaRpMerge(validItems, opts, stats, warnings) {
+    const outMap = new Map();
+    let bestPackFormat = 0;
+    let packIcon = null;
+    let rpSources = 0;
+
+    for (const item of validItems) {
+      const zip = await JSZip.loadAsync(await item.file.arrayBuffer());
+      const {files, nestedPacks} = await extractZipTree(zip, 0);
+      const sets = [{name: item.name, files}, ...nestedPacks];
+
+      for (const s of sets) {
+        if (!s.files.size) continue;
+        const unwrapped = unwrapJavaRpFiles(s.files);
+        const hasAssets = [...unwrapped.keys()].some((k) => /^assets\//i.test(k));
+        if (hasAssets) rpSources += 1;
+
+        for (const [relPath, bytes] of unwrapped.entries()) {
+          const lower = relPath.toLowerCase();
+          if (lower === 'pack.mcmeta') {
+            const meta = parseJsonLoose(utf8Dec.decode(bytes));
+            const pf = Number(meta?.pack?.pack_format);
+            if (Number.isFinite(pf) && pf > bestPackFormat) bestPackFormat = pf;
+            continue;
+          }
+          if (lower === 'pack.png') {
+            if (!packIcon) packIcon = bytes;
+            continue;
+          }
+          // Skip Java mod bytecode / metadata when extracting textures from .jar
+          if (
+            item.javaMod &&
+            !/^assets\//i.test(relPath) &&
+            !/^data\//i.test(relPath)
+          ) {
+            continue;
+          }
+
+          if (opts.smartJson && outMap.has(relPath)) {
+            const existing = outMap.get(relPath);
+            if (/^assets\/[^/]+\/lang\/[^/]+\.json$/i.test(lower)) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && typeof a === 'object' && typeof b === 'object') {
+                const merged = mergeObjectKeyedJson(a, b, opts.conflict);
+                outMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(merged, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (/^assets\/[^/]+\/lang\/[^/]+\.lang$/i.test(lower)) {
+              outMap.set(relPath, {
+                bytes: mergeLangText(existing.bytes, bytes, opts.conflict),
+                source: 'merged',
+              });
+              stats.smartMerged += 1;
+              continue;
+            } else if (/^assets\/[^/]+\/sounds\.json$/i.test(lower)) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && typeof a === 'object' && typeof b === 'object') {
+                const merged = mergeObjectKeyedJson(a, b, opts.conflict);
+                outMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(merged, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (/^assets\/[^/]+\/atlases\/[^/]+\.json$/i.test(lower)) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && Array.isArray(a.sources) && Array.isArray(b.sources)) {
+                a.sources = mergeUniqueArray(a.sources, b.sources);
+                outMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(a, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (/^assets\/[^/]+\/font\/[^/]+\.json$/i.test(lower)) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && Array.isArray(a.providers) && Array.isArray(b.providers)) {
+                a.providers = mergeUniqueArray(a.providers, b.providers);
+                outMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(a, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            } else if (/^assets\/[^/]+\/models\/item\/[^/]+\.json$/i.test(lower)) {
+              const a = parseJsonLoose(utf8Dec.decode(existing.bytes));
+              const b = parseJsonLoose(utf8Dec.decode(bytes));
+              if (a && b && Array.isArray(a.overrides) && Array.isArray(b.overrides)) {
+                const base = opts.conflict === 'first' ? {...b, ...a} : {...a, ...b};
+                base.overrides = mergeUniqueArray(a.overrides, b.overrides);
+                outMap.set(relPath, {bytes: utf8Enc.encode(JSON.stringify(base, null, 2)), source: 'merged'});
+                stats.smartMerged += 1;
+                continue;
+              }
+            }
+          }
+
+          putEntryWithConflict(outMap, relPath, bytes, opts.conflict, stats, s.name);
+        }
+      }
+    }
+
+    if (outMap.size === 0) {
+      throw new Error('Không tìm thấy thư mục assets/ hoặc dữ liệu Resource Pack Java nào.');
+    }
+
+    const finalPackFormat = bestPackFormat > 0 ? bestPackFormat : 34;
+    const outZip = new JSZip();
+    outZip.file(
+      'pack.mcmeta',
+      JSON.stringify(
+        {
+          pack: {
+            pack_format: finalPackFormat,
+            description: `${opts.name} — ${opts.desc}`,
+          },
+        },
+        null,
+        2
+      )
+    );
+    outZip.file('pack.png', packIcon || (await getIconBytes()));
+    for (const [p, entry] of outMap.entries()) outZip.file(p, entry.bytes);
+
+    outZip.file(
+      'HUONG_DAN_GHEP.txt',
+      [
+        `=== ${opts.name} (Java Resource Pack) ===`,
+        `pack_format: ${finalPackFormat}`,
+        `Số gói đã gộp: ${validItems.length} (có assets: ${rpSources})`,
+        `Tệp gộp thông minh: ${stats.smartMerged}`,
+        `Tệp ghi đè: ${stats.overwritten} | Đổi tên: ${stats.renamed} | Giữ cũ: ${stats.skipped}`,
+        '',
+        'Cách cài: Chép file .zip này vào thư mục .minecraft/resourcepacks/ rồi bật trong game.',
+        '',
+        ...validItems.map((it, i) => `${i + 1}. ${it.name} (${it.typeLabel})`),
+      ].join('\n')
+    );
+
+    if (rpSources === 0) {
+      warnings.push('Không thấy thư mục assets/ chuẩn — vui lòng kiểm tra lại định dạng gói Java.');
+    }
+
+    const filename = `${slugify(opts.name)}_java_rp.zip`;
+    mergeEl.btnRun.textContent = 'Đang nén...';
+    await nextTick();
+    const blob = await outZip.generateAsync({
+      type: 'blob',
+      compression: 'DEFLATE',
+      compressionOptions: {level: 1},
+    });
+    return {
+      blob,
+      filename,
+      totalFiles: Object.keys(outZip.files).length,
+      extraSummary: `pack_format ${finalPackFormat} · .zip`,
+    };
+  }
+
+  async function runGenericArchiveMerge(validItems, opts, stats) {
+    const outMap = new Map();
+    const useSubfolder = Boolean(mergeEl.subfolder.checked);
+
+    for (let i = 0; i < validItems.length; i++) {
+      const item = validItems[i];
+      mergeEl.btnRun.textContent = `Đang ghép ${i + 1}/${validItems.length}...`;
+      await nextTick();
+      const baseSlug = slugify(item.name.replace(/\.(zip|mcpack|mcaddon|jar)$/i, ''));
+      const prefix = useSubfolder ? `${String(i + 1).padStart(2, '0')}_${baseSlug}/` : '';
+
+      const zip = await JSZip.loadAsync(await item.file.arrayBuffer());
+      const entries = Object.values(zip.files);
+      for (const entry of entries) {
+        if (entry.dir) continue;
+        const clean = normalizeZipPath(entry.name);
+        if (!clean) continue;
+        const bytes = await entry.async('uint8array');
+        putEntryWithConflict(outMap, `${prefix}${clean}`, bytes, opts.conflict, stats, item.name);
+      }
+    }
+
+    const outZip = new JSZip();
+    for (const [p, entry] of outMap.entries()) outZip.file(p, entry.bytes);
+    outZip.file(
+      'HUONG_DAN_GHEP.txt',
+      [
+        `=== ${opts.name} (v${opts.version}) ===`,
+        `Số tệp nén đã gộp: ${validItems.length}`,
+        `Ghi đè: ${stats.overwritten} | Đổi tên: ${stats.renamed} | Giữ cũ: ${stats.skipped}`,
+        '',
+        ...validItems.map((it, i) => `${i + 1}. ${it.name} (${it.typeLabel})`),
+      ].join('\n')
+    );
+
+    const filename = `${slugify(opts.name)}.zip`;
+    mergeEl.btnRun.textContent = 'Đang nén...';
+    await nextTick();
+    const blob = await outZip.generateAsync({
+      type: 'blob',
+      compression: 'DEFLATE',
+      compressionOptions: {level: 1},
+    });
+    return {
+      blob,
+      filename,
+      totalFiles: Object.keys(outZip.files).length,
+      extraSummary: useSubfolder ? 'Tách thư mục riêng · .zip' : 'Gộp chung · .zip',
+    };
+  }
+
+  mergeEl.modeGroup.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      mergeState.mode = btn.dataset.mergeMode || 'pe-addon';
+      updateMergeModeUI();
+      mergeEl.report.classList.add('hidden');
+    });
+  });
+
+  mergeEl.fileInput.addEventListener('change', (e) => {
+    void addMergeFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  mergeEl.dropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    mergeEl.dropZone.classList.add('dragover');
+  });
+  mergeEl.dropZone.addEventListener('dragleave', () => {
+    mergeEl.dropZone.classList.remove('dragover');
+  });
+  mergeEl.dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    mergeEl.dropZone.classList.remove('dragover');
+    void addMergeFiles(e.dataTransfer?.files);
+  });
+
+  mergeEl.btnClear.addEventListener('click', () => {
+    mergeState.items = [];
+    mergeEl.report.classList.add('hidden');
+    renderMergeList();
+  });
+
+  mergeEl.btnRun.addEventListener('click', async () => {
+    const validItems = mergeState.items.filter((it) => !it.error);
+    if (!validItems.length) return;
+    if (typeof JSZip === 'undefined') {
+      showMergeReport('Không tải được thư viện JSZip. Vui lòng kiểm tra kết nối mạng.', [], true);
+      return;
+    }
+
+    const opts = {
+      name: mergeEl.name.value.trim() || 'Gói Ghép BlockForge',
+      version: mergeEl.version.value.trim() || '1.0.0',
+      desc: mergeEl.desc.value.trim() || 'Được ghép tự động bằng BlockForge',
+      conflict: mergeEl.conflict.value || 'last',
+      smartJson: Boolean(mergeEl.smartJson.checked),
+    };
+    const stats = {smartMerged: 0, overwritten: 0, renamed: 0, skipped: 0};
+    const warnings = [];
+
+    mergeState.busy = true;
+    mergeEl.btnRun.disabled = true;
+    mergeEl.btnRun.textContent = 'Đang ghép...';
+    mergeEl.report.classList.add('hidden');
+
+    try {
+      let result;
+      if (mergeState.mode === 'pe-addon') {
+        result = await runPeAddonMerge(validItems, opts, stats, warnings);
+      } else if (mergeState.mode === 'java-rp') {
+        result = await runJavaRpMerge(validItems, opts, stats, warnings);
+      } else {
+        result = await runGenericArchiveMerge(validItems, opts, stats);
+      }
+
+      downloadBlob(result.blob, result.filename);
+      showMergeReport(`Đã ghép xong & tải về ${result.filename}`, [
+        `Tổng cộng ${validItems.length} gói nguồn → ${result.totalFiles} tệp (${formatBytes(result.blob.size)}) · ${result.extraSummary}`,
+        `Gộp thông minh JSON/ngôn ngữ/script: ${stats.smartMerged} tệp · Ghi đè: ${stats.overwritten} · Đổi tên: ${stats.renamed} · Giữ cũ: ${stats.skipped}`,
+        ...warnings,
+      ]);
+      showToast(`Đã tải xuống ${result.filename}`);
+    } catch (err) {
+      showMergeReport(err?.message || 'Chưa thể ghép các tệp này. Hãy thử kiểm tra lại định dạng gói.', [], true);
+    } finally {
+      mergeState.busy = false;
+      mergeEl.btnRun.textContent = 'Ghép & Tải xuống';
+      renderMergeList();
+    }
+  });
+
   // Light / Dark theme toggle
   function applyTheme(next) {
     const mode = next === 'dark' ? 'dark' : 'light';
@@ -1701,6 +2980,8 @@ public class CrystalCoreMod {
   updateIconPreviews();
   loadHistory();
   updateAiUndoAndDiff();
+  updateMergeModeUI();
+  renderMergeList();
   void checkAiStatus();
   void rebuild();
 })();

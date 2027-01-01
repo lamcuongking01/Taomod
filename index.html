@@ -36,6 +36,7 @@
       </div>
 
       <nav class="nav-links" aria-label="Điều hướng chính">
+        <button type="button" data-open="mergerModal" class="nav-highlight">Ghép pack</button>
         <button type="button" data-open="templatesModal">Mẫu code</button>
         <button type="button" data-open="settingsModal">Cấu hình</button>
         <button type="button" data-open="historyModal">Lịch sử</button>
@@ -59,6 +60,7 @@
     </header>
 
     <nav class="mobile-nav" aria-label="Điều hướng nhanh">
+      <button type="button" data-open="mergerModal" class="nav-highlight">Ghép pack</button>
       <button type="button" data-open="templatesModal">Mẫu code</button>
       <button type="button" data-open="settingsModal">Cấu hình</button>
       <button type="button" data-open="historyModal">Lịch sử</button>
@@ -94,7 +96,7 @@
             type="file"
             id="fileInput"
             multiple
-            accept=".java,.js,.ts,.mjs,.json,.mcfunction,.lang,.toml,.mcmeta,.txt,image/png,image/jpeg,image/webp"
+            accept=".java,.js,.ts,.mjs,.json,.mcfunction,.lang,.toml,.mcmeta,.txt,.zip,.mcpack,.mcaddon,.jar,image/png,image/jpeg,image/webp"
             hidden
           />
         </label>
@@ -392,6 +394,96 @@ import { world } from "@minecraft/server";</pre>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-primary" data-close="guideModal">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pack Merger Modal -->
+    <div id="mergerModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Ghép pack Minecraft">
+      <div class="modal-backdrop" data-close="mergerModal"></div>
+      <div class="modal-card modal-xl">
+        <div class="modal-header">
+          <div>
+            <h2>Ghép Pack &amp; Addon Minecraft</h2>
+            <p class="modal-subtitle">Ghép không giới hạn file .zip, .mcpack, .mcaddon hoặc .jar ngay trên trình duyệt</p>
+          </div>
+          <button type="button" class="btn-ghost" data-close="mergerModal">Đóng</button>
+        </div>
+
+        <div class="modal-body stack">
+          <div class="merge-mode-row">
+            <div class="segmented merge-segmented" id="mergeModeGroup" role="group" aria-label="Chế độ ghép">
+              <button type="button" data-merge-mode="pe-addon" class="active">Addon PE (.mcaddon)</button>
+              <button type="button" data-merge-mode="java-rp">Resource Java (.zip)</button>
+              <button type="button" data-merge-mode="archive">Gộp chung (.zip)</button>
+            </div>
+            <span class="muted merge-mode-hint" id="mergeModeHint">
+              Tự tách Behavior &amp; Resource Pack, gộp texture, ngôn ngữ, script và tạo UUID liên kết mới.
+            </span>
+          </div>
+
+          <label class="merge-dropzone" id="mergeDropZone" for="mergeFileInput">
+            <input
+              type="file"
+              id="mergeFileInput"
+              multiple
+              accept=".zip,.mcpack,.mcaddon,.jar,application/zip,application/java-archive"
+              hidden
+            />
+            <span class="merge-drop-title">Chọn hoặc kéo thả các file .zip, .mcpack, .mcaddon, .jar vào đây</span>
+            <span class="merge-drop-sub">Có thể thêm nhiều lần liên tiếp, không giới hạn số lượng pack</span>
+          </label>
+
+          <div class="merge-list-section">
+            <div class="merge-list-header">
+              <strong id="mergeListTitle">Danh sách pack đã thêm (0)</strong>
+              <button type="button" id="btnMergeClear" class="btn-ghost danger-hover" hidden>Xóa tất cả</button>
+            </div>
+            <div id="mergeList" class="merge-list">
+              <div class="empty-msg">Chưa có tệp nào. Tải lên ít nhất 1 file .zip / .mcpack / .mcaddon / .jar để bắt đầu ghép.</div>
+            </div>
+          </div>
+
+          <div class="form-grid merge-options-grid">
+            <label>
+              Tên gói sau khi ghép
+              <input type="text" id="mergeName" value="Gói Ghép BlockForge" />
+            </label>
+            <label>
+              Phiên bản
+              <input type="text" id="mergeVersion" value="1.0.0" class="mono" />
+            </label>
+            <label>
+              Mô tả gói
+              <input type="text" id="mergeDesc" value="Được ghép tự động bằng BlockForge" />
+            </label>
+            <label>
+              Khi trùng đường dẫn tệp
+              <select id="mergeConflict">
+                <option value="last">Ưu tiên gói đứng sau (ghi đè)</option>
+                <option value="first">Ưu tiên gói đứng trước (giữ cũ)</option>
+                <option value="rename">Giữ cả hai (tự đổi tên)</option>
+              </select>
+            </label>
+            <label class="checkbox-row merge-check-inline">
+              <input type="checkbox" id="mergeSmartJson" checked />
+              <span>Tự gộp thông minh JSON, ngôn ngữ (.lang/.json), sounds, atlases &amp; scripts</span>
+            </label>
+            <label class="checkbox-row merge-check-inline hidden" id="mergeSubfolderWrap">
+              <input type="checkbox" id="mergeSubfolder" />
+              <span>Đặt mỗi file vào một thư mục riêng trong gói .zip</span>
+            </label>
+          </div>
+
+          <div id="mergeReport" class="merge-report hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="modal-footer merge-footer">
+          <span class="muted mono" id="mergeSummaryMeta">0 gói · 0 B</span>
+          <div class="merge-footer-actions">
+            <button type="button" class="btn-secondary" data-close="mergerModal">Đóng</button>
+            <button type="button" id="btnMergeRun" class="btn-primary" disabled>Ghép &amp; Tải xuống</button>
+          </div>
         </div>
       </div>
     </div>
