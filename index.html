@@ -136,19 +136,44 @@
 
         <div class="ai-bar">
           <div class="ai-header">
-            <strong>Yêu cầu Gemini chỉnh sửa</strong>
-            <span id="aiStatus" class="muted">Cần chạy kèm máy chủ BlockForge để gọi AI</span>
+            <div class="ai-header-left">
+              <strong>Trợ lý Gemini AI</strong>
+              <span id="aiStatus" class="muted">Đang kiểm tra kết nối AI...</span>
+            </div>
+            <button type="button" id="btnAiUndo" class="btn-ghost ai-undo-btn hidden">
+              Hoàn tác
+            </button>
+          </div>
+          <div class="ai-chips" id="aiChips" aria-label="Gợi ý nhanh">
+            <button type="button" class="ai-chip" data-prompt="Tạo addon Bedrock (.mcaddon) có kiếm sấm sét gây sát thương lớn và triệu hồi sét khi đánh trúng quái">
+              Kiếm sấm sét
+            </button>
+            <button type="button" class="ai-chip" data-prompt="Tạo boss rồng lửa Bedrock (.mcaddon) có máu cao, chiêu phun cầu lửa và rơi vật phẩm hiếm">
+              Boss rồng lửa
+            </button>
+            <button type="button" class="ai-chip" data-prompt="Tạo menu GUI Shop bằng Script API (@minecraft/server-ui) cho phép mua kiếm, giáp và táo vàng">
+              Menu GUI Shop
+            </button>
+            <button type="button" class="ai-chip" data-prompt="Tạo mod Minecraft Java Fabric (.jar) thêm khoáng sản Ruby, kiếm Ruby và công thức chế tạo đầy đủ">
+              Mod Java Ruby
+            </button>
           </div>
           <div id="aiNotice" class="ai-notice hidden"></div>
+          <div id="aiDiff" class="ai-diff hidden"></div>
           <form id="aiForm" class="ai-form">
             <textarea
               id="aiPrompt"
               rows="2"
-              placeholder="Mô tả mod muốn tạo mới hoặc yêu cầu chỉnh sửa code hiện tại..."
+              placeholder="Mô tả mod muốn tạo mới hoặc yêu cầu sửa code hiện tại... (Ctrl+Enter để gửi)"
             ></textarea>
-            <button type="submit" id="btnAiSend" class="btn-primary ai-btn">
-              Sửa &amp; Build
-            </button>
+            <div class="ai-form-actions">
+              <button type="button" id="btnAiCancel" class="btn-secondary ai-cancel-btn hidden">
+                Dừng
+              </button>
+              <button type="submit" id="btnAiSend" class="btn-primary ai-btn">
+                Sửa &amp; Build
+              </button>
+            </div>
           </form>
         </div>
 

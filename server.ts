@@ -79,7 +79,7 @@ Quy tắc bên trong <<<CODE>>>:
 2. Với JSON Bedrock/Java: tuyệt đối KHÔNG đặt comment // hoặc dấu phẩy thừa bên trong JSON.
 3. Với item Bedrock mới: đặt "minecraft:icon": { "texture": "<ten_ngan_khong_namespace>" } để trình đóng gói tự sinh texture 16x16 khớp tên.
 4. Với Script API: viết JavaScript ES module chuẩn (import từ "@minecraft/server" và "@minecraft/server-ui" nếu làm menu/GUI).
-5. Không viết manifest.json hay pack_icon.png thủ công trừ khi người dùng yêu cầu — hệ thống tự sinh manifest.json, UUID liên kết và icon.
+5. Không viết manifest.json, pack_icon.png, tệp ảnh .png hoặc nội dung giả như [BINARY_DATA_PLACEHOLDER] — hệ thống tự sinh manifest.json, UUID liên kết, texture 16x16 và icon.
 6. Không viết văn bản thừa bên ngoài 2 khối <<<META>>> và <<<CODE>>>.`;
 
 function sanitizeString(value: unknown, maxLen: number): string {
@@ -311,6 +311,14 @@ function writeSseEvent(res: Response, event: string, data: unknown): void {
 async function startServer() {
   const app = express();
   app.use(express.json({limit: '5mb'}));
+
+  app.get('/api/gemini/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      available: Boolean(process.env.GEMINI_API_KEY),
+      streaming: true,
+    });
+  });
 
   // Streaming SSE endpoint for fast live feedback and zero idle timeouts
   app.post('/api/gemini/edit-mod-stream', async (req: Request, res: Response) => {

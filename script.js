@@ -295,6 +295,10 @@ public class CrystalCoreMod {
     gradleName: '',
     aiRequirements: [],
     aiNotes: [],
+    aiTurns: [],
+    aiAbort: null,
+    aiAvailable: null,
+    lastDiagnostics: [],
     history: [],
     buildTimer: null,
     lastFormat: 'mcpack',
@@ -339,7 +343,11 @@ public class CrystalCoreMod {
     aiPrompt: document.getElementById('aiPrompt'),
     aiStatus: document.getElementById('aiStatus'),
     aiNotice: document.getElementById('aiNotice'),
+    aiDiff: document.getElementById('aiDiff'),
+    aiChips: document.getElementById('aiChips'),
     btnAiSend: document.getElementById('btnAiSend'),
+    btnAiCancel: document.getElementById('btnAiCancel'),
+    btnAiUndo: document.getElementById('btnAiUndo'),
     cfgName: document.getElementById('cfgName'),
     cfgModId: document.getElementById('cfgModId'),
     cfgVersion: document.getElementById('cfgVersion'),
@@ -706,6 +714,7 @@ public class CrystalCoreMod {
       el.btnCopyPreview.hidden = true;
       el.diagnostics.innerHTML =
         '<span class="muted">Sẵn sàng nhận code. Chọn <button type="button" class="link-btn" data-open="templatesModal">Mẫu code</button> để thử ngay.</span>';
+      state.lastDiagnostics = [];
       bindOpenButtons(el.diagnostics);
       return;
     }
@@ -930,6 +939,9 @@ public class CrystalCoreMod {
     el.footerReqSummary.textContent =
       reqReport.reqs.filter((r) => r.required).map((r) => r.name).join(', ') || 'Chạy trực tiếp';
 
+    state.lastDiagnostics = diags
+      .filter((d) => d.type === 'error' || d.type === 'warning')
+      .map((d) => `[${d.type}] ${d.text}`);
     diags.unshift({type: 'info', text: `Nhận diện định dạng .${format} (${chunks.length} đoạn code).`});
     el.diagnostics.innerHTML = diags
       .map((d) => `<div class="diag-item ${d.type}">${escapeHtml(d.text)}</div>`)
@@ -1248,6 +1260,7 @@ public class CrystalCoreMod {
     state.selectedPath = null;
     state.aiRequirements = [];
     state.aiNotes = [];
+    state.lastDiagnostics = [];
     void rebuild();
   });
 
@@ -1333,62 +1346,340 @@ public class CrystalCoreMod {
   el.switchEditor.addEventListener('click', () => setMobilePane('editor'));
   el.switchOutput.addEventListener('click', () => setMobilePane('output'));
 
-  // Gemini AI Integration (safe content-type guard for static hosts like GitHub Pages)
-  el.aiForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const prompt = el.aiPrompt.value.trim();
-    if (!prompt) return;
-    el.btnAiSend.disabled = true;
-    el.aiStatus.textContent = 'Đang gửi yêu cầu tới Gemini...';
+  // Gemini AI Integration (SSE streaming + live status + undo + cancel + static-host guard)
+  function syncFormatMode(mode) {
+    const valid = ['auto', 'jar', 'mcaddon', 'mcpack'].includes(mode) ? mode : 'auto';
+    state.formatMode = valid;
+    document.querySelectorAll('.segmented button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.format === valid);
+    });
+  }
+
+  function setAiIdleStatus() {
+    el.aiStatus.classList.remove('ai-status-online');
+    if (state.aiAvailable === true) {
+      el.aiStatus.textContent = 'Sẵn sàng tạo & sửa mod tự động';
+      el.aiStatus.classList.add('ai-status-online');
+    } else if (state.aiAvailable === false) {
+      el.aiStatus.textContent = 'Chưa cấu hình GEMINI_API_KEY trên máy chủ';
+    } else {
+      el.aiStatus.textContent = 'Chế độ tĩnh offline · tự build mod bình thường';
+    }
+  }
+
+  function setAiBusy(busy) {
+    el.btnAiSend.disabled = busy;
+    el.btnAiSend.textContent = busy ? 'Đang viết...' : 'Sửa & Build';
+    el.btnAiCancel.classList.toggle('hidden', !busy);
+    el.aiChips.querySelectorAll('button').forEach((b) => {
+      b.disabled = busy;
+    });
+  }
+
+  function updateAiUndoAndDiff() {
+    const last = state.aiTurns[state.aiTurns.length - 1];
+    el.btnAiUndo.classList.toggle('hidden', !last);
+    if (!last) {
+      el.aiDiff.classList.add('hidden');
+      el.aiDiff.innerHTML = '';
+      return;
+    }
+    el.aiDiff.innerHTML = `<span>Thay đổi gần nhất:</span><span class="diff-add">+${last.added} dòng</span><span class="diff-del">-${last.removed} dòng</span><span>· ${escapeHtml(last.prompt.slice(0, 52))}${last.prompt.length > 52 ? '...' : ''}</span>`;
+    el.aiDiff.classList.remove('hidden');
+  }
+
+  function countLineDiff(prevCode, nextCode) {
+    const prevLines = prevCode.trim() ? prevCode.split('\n') : [];
+    const nextLines = nextCode.trim() ? nextCode.split('\n') : [];
+    const counts = new Map();
+    for (const line of prevLines) counts.set(line, (counts.get(line) || 0) + 1);
+    let kept = 0;
+    for (const line of nextLines) {
+      const c = counts.get(line) || 0;
+      if (c > 0) {
+        kept += 1;
+        counts.set(line, c - 1);
+      }
+    }
+    return {
+      added: Math.max(0, nextLines.length - kept),
+      removed: Math.max(0, prevLines.length - kept),
+    };
+  }
+
+  function showAiNotice(message, isError = false) {
+    el.aiNotice.textContent = message;
+    el.aiNotice.classList.toggle('error', isError);
+    el.aiNotice.classList.remove('hidden');
+  }
+
+  async function checkAiStatus() {
+    try {
+      const res = await fetch('./api/gemini/status', {cache: 'no-store'});
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        state.aiAvailable = null;
+      } else {
+        const data = await res.json();
+        state.aiAvailable = Boolean(data && data.available);
+      }
+    } catch {
+      state.aiAvailable = null;
+    }
+    setAiIdleStatus();
+  }
+
+  async function applyAiResult(data, prompt, snapshot) {
+    el.editor.value = data.code;
+    if (data.format && ['jar', 'mcpack', 'mcaddon'].includes(data.format)) {
+      syncFormatMode(data.format);
+    }
+    if (data.javaLoader && ['fabric', 'forge', 'neoforge'].includes(data.javaLoader)) {
+      el.cfgLoader.value = data.javaLoader;
+    }
+    if (data.bedrockType && ['behavior', 'resource', 'addon'].includes(data.bedrockType)) {
+      el.cfgBedrockType.value = data.bedrockType;
+    }
+    if (data.suggestedName) el.cfgName.value = data.suggestedName;
+    if (data.suggestedModId) el.cfgModId.value = data.suggestedModId;
+    state.aiRequirements = Array.isArray(data.requiredMods) ? data.requiredMods : [];
+    state.aiNotes = Array.isArray(data.installNotes) ? data.installNotes : [];
+
+    const diff = countLineDiff(snapshot.code, data.code);
+    state.aiTurns.push({
+      prompt,
+      summary: data.summary || 'Gemini đã cập nhật code và tự build lại.',
+      added: diff.added,
+      removed: diff.removed,
+      snapshot,
+    });
+    if (state.aiTurns.length > 15) state.aiTurns.shift();
+
+    el.aiPrompt.value = '';
+    showAiNotice(data.summary || 'Gemini đã cập nhật code và tự build lại.', false);
+    updateAiUndoAndDiff();
+    state.selectedPath = null;
+    await rebuild();
+    showToast('Gemini đã sửa code & build xong');
+  }
+
+  async function runAiPrompt(rawPrompt) {
+    const prompt = (rawPrompt ?? el.aiPrompt.value).trim();
+    if (!prompt) {
+      showAiNotice('Hãy nhập yêu cầu mô tả mod hoặc chọn một gợi ý nhanh ở trên.', true);
+      el.aiPrompt.focus();
+      return;
+    }
+
+    if (state.aiAbort) state.aiAbort.abort();
+    const abortCtrl = new AbortController();
+    state.aiAbort = abortCtrl;
+
+    const snapshot = {
+      code: el.editor.value,
+      formatMode: state.formatMode,
+      javaLoader: el.cfgLoader.value,
+      bedrockType: el.cfgBedrockType.value,
+      modName: el.cfgName.value,
+      modId: el.cfgModId.value,
+      aiRequirements: [...state.aiRequirements],
+      aiNotes: [...state.aiNotes],
+    };
+
+    const currentFormat = detectFormat(snapshot.code);
+    const payload = {
+      prompt,
+      code: snapshot.code,
+      format: currentFormat,
+      javaLoader: snapshot.javaLoader,
+      bedrockType: detectBedrockType(snapshot.code, currentFormat),
+      modName: snapshot.modName,
+      modId: snapshot.modId,
+      mcVersion: currentFormat === 'jar' ? el.cfgMcJava.value : el.cfgMcBedrock.value,
+      diagnostics: state.lastDiagnostics,
+      history: state.aiTurns.slice(-8).map((t) => ({prompt: t.prompt, summary: t.summary})),
+    };
+
+    setAiBusy(true);
+    el.aiStatus.classList.remove('ai-status-online');
+    el.aiStatus.textContent = 'Đang kết nối Gemini...';
     el.aiNotice.classList.add('hidden');
 
     try {
-      const res = await fetch('./api/gemini/edit-mod', {
+      const res = await fetch('./api/gemini/edit-mod-stream', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          prompt,
-          code: el.editor.value,
-          format: detectFormat(el.editor.value),
-          javaLoader: el.cfgLoader.value,
-          bedrockType: detectBedrockType(el.editor.value, detectFormat(el.editor.value)),
-          modName: el.cfgName.value,
-          modId: el.cfgModId.value,
-          mcVersion:
-            detectFormat(el.editor.value) === 'jar' ? el.cfgMcJava.value : el.cfgMcBedrock.value,
-        }),
+        body: JSON.stringify(payload),
+        signal: abortCtrl.signal,
       });
+
       const ct = res.headers.get('content-type') || '';
-      if (res.status === 404 || res.status === 405 || !ct.includes('application/json')) {
+      if (res.status === 404 || res.status === 405 || ct.includes('text/html')) {
+        state.aiAvailable = null;
         throw new Error(
           'AI Gemini cần chạy kèm máy chủ BlockForge (server.ts). Trên GitHub Pages tĩnh, bạn vẫn dùng đầy đủ mẫu code, cấu hình, lịch sử và tự build mod offline.'
         );
       }
-      const data = await res.json();
-      if (!res.ok || !data.code) {
-        throw new Error(data.error || 'Chưa kết nối được API Gemini.');
+
+      if (!res.ok) {
+        let errMsg = 'Chưa kết nối được API Gemini.';
+        if (ct.includes('application/json')) {
+          const errData = await res.json();
+          if (errData && errData.error) errMsg = errData.error;
+        }
+        throw new Error(errMsg);
       }
-      el.editor.value = data.code;
-      if (data.suggestedName) el.cfgName.value = data.suggestedName;
-      if (data.suggestedModId) el.cfgModId.value = data.suggestedModId;
-      state.aiRequirements = Array.isArray(data.requiredMods) ? data.requiredMods : [];
-      state.aiNotes = Array.isArray(data.installNotes) ? data.installNotes : [];
-      el.aiPrompt.value = '';
-      el.aiNotice.textContent = data.summary || 'Gemini đã cập nhật code và tự build lại.';
-      el.aiNotice.classList.remove('hidden', 'error');
-      state.selectedPath = null;
-      await rebuild();
-      showToast('Gemini đã sửa code & build xong');
+
+      if (ct.includes('application/json')) {
+        const data = await res.json();
+        if (!data || !data.code) throw new Error(data?.error || 'Gemini không trả về mã nguồn.');
+        state.aiAvailable = true;
+        await applyAiResult(data, prompt, snapshot);
+        return;
+      }
+
+      if (!ct.includes('text/event-stream') || !res.body) {
+        // Fallback to standard JSON endpoint
+        const fallback = await fetch('./api/gemini/edit-mod', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+          signal: abortCtrl.signal,
+        });
+        const fct = fallback.headers.get('content-type') || '';
+        if (!fct.includes('application/json')) {
+          throw new Error('Không nhận được phản hồi hợp lệ từ máy chủ AI.');
+        }
+        const fData = await fallback.json();
+        if (!fallback.ok || !fData.code) {
+          throw new Error(fData?.error || 'Gemini không trả về mã nguồn hợp lệ.');
+        }
+        state.aiAvailable = true;
+        await applyAiResult(fData, prompt, snapshot);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let finalData = null;
+
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true});
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() || '';
+
+        for (const frame of frames) {
+          const lines = frame.split(/\r?\n/);
+          let eventName = 'message';
+          const dataLines = [];
+          for (const line of lines) {
+            if (line.startsWith(':')) continue;
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(dataLines.join('\n'));
+          } catch {
+            continue;
+          }
+
+          if (eventName === 'status' && parsed.message) {
+            el.aiStatus.textContent = parsed.message;
+          } else if (eventName === 'code_progress' && typeof parsed.code === 'string') {
+            el.editor.value = parsed.code;
+            const liveLines = parsed.code.split('\n').length;
+            el.lineCount.textContent = `${liveLines} dòng`;
+            el.switchLineCount.textContent = String(liveLines);
+            el.aiStatus.textContent = `Đang viết code (${liveLines} dòng)...`;
+          } else if (eventName === 'error') {
+            throw new Error(parsed.error || 'Gemini gặp lỗi khi tạo mã nguồn.');
+          } else if (eventName === 'done') {
+            finalData = parsed;
+          }
+        }
+      }
+
+      if (!finalData || !finalData.code) {
+        throw new Error('Luồng phản hồi AI kết thúc sớm trước khi hoàn tất mã nguồn.');
+      }
+      state.aiAvailable = true;
+      await applyAiResult(finalData, prompt, snapshot);
     } catch (err) {
-      el.aiNotice.textContent =
-        err.message ||
-        'AI Gemini cần chạy kèm máy chủ BlockForge (server.ts). Bạn vẫn dán code và tự build offline bình thường.';
-      el.aiNotice.classList.add('error');
-      el.aiNotice.classList.remove('hidden');
+      el.editor.value = snapshot.code;
+      const lines = snapshot.code ? snapshot.code.split('\n').length : 0;
+      el.lineCount.textContent = `${lines} dòng`;
+      el.switchLineCount.textContent = String(lines);
+
+      if (err && err.name === 'AbortError') {
+        showAiNotice('Đã dừng yêu cầu Gemini và khôi phục code trước đó.', false);
+      } else {
+        showAiNotice(
+          (err && err.message) ||
+            'AI Gemini cần chạy kèm máy chủ BlockForge (server.ts). Bạn vẫn dán code và tự build offline bình thường.',
+          true
+        );
+      }
     } finally {
-      el.btnAiSend.disabled = false;
-      el.aiStatus.textContent = 'Cần chạy kèm máy chủ BlockForge để gọi AI';
+      if (state.aiAbort === abortCtrl) state.aiAbort = null;
+      setAiBusy(false);
+      setAiIdleStatus();
     }
+  }
+
+  el.aiForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void runAiPrompt();
+  });
+
+  el.aiPrompt.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void runAiPrompt();
+    }
+  });
+
+  el.btnAiCancel.addEventListener('click', () => {
+    if (state.aiAbort) state.aiAbort.abort();
+  });
+
+  el.btnAiUndo.addEventListener('click', () => {
+    const last = state.aiTurns.pop();
+    if (!last) return;
+    const s = last.snapshot;
+    el.editor.value = s.code;
+    syncFormatMode(s.formatMode);
+    el.cfgLoader.value = s.javaLoader;
+    el.cfgBedrockType.value = s.bedrockType;
+    el.cfgName.value = s.modName;
+    el.cfgModId.value = s.modId;
+    state.aiRequirements = s.aiRequirements;
+    state.aiNotes = s.aiNotes;
+    state.selectedPath = null;
+    updateAiUndoAndDiff();
+    showAiNotice('Đã hoàn tác về phiên bản code trước đó.', false);
+    void rebuild();
+    showToast('Đã hoàn tác thay đổi của Gemini');
+  });
+
+  el.aiChips.querySelectorAll('[data-prompt]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const text = chip.dataset.prompt || '';
+      el.aiPrompt.value = text;
+      el.aiPrompt.focus();
+      if (state.aiAvailable === true) {
+        void runAiPrompt(text);
+      } else {
+        showAiNotice(
+          'Đã điền gợi ý. Bấm "Sửa & Build" khi chạy kèm máy chủ BlockForge để Gemini viết code tự động.',
+          false
+        );
+      }
+    });
   });
 
   // Light / Dark theme toggle
@@ -1409,5 +1700,7 @@ public class CrystalCoreMod {
   // Boot
   updateIconPreviews();
   loadHistory();
+  updateAiUndoAndDiff();
+  void checkAiStatus();
   void rebuild();
 })();
